@@ -115,13 +115,13 @@ def run():
 def plots(res, Y, bank16, inet, dbm):
     conds = {k: v for k, v in res.items() if not k.startswith("_")}
     # 1) bank-size curve with the other banks as points at their size
-    fig, ax = plt.subplots(1, 3, figsize=(15, 4))
+    fig, ax = plt.subplots(1, 2, figsize=(11, 4))
     sub = {}
     for k, v in conds.items():
         if v["group"] in ("16k subset", "16k"):
             sub.setdefault(v["size"], []).append(v)
     ns = sorted(sub)
-    for a, key in zip(ax, ("cos", "top5", "nn_bank")):
+    for a, key in zip(ax, ("cos", "top5")):
         m = [np.mean([r[key] for r in sub[n]]) for n in ns]
         sd = [np.std([r[key] for r in sub[n]]) for n in ns]
         a.errorbar(ns, m, sd, fmt="o-", c="k", label="random 16k subsets")

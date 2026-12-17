@@ -7,7 +7,7 @@ Every family is a chain of k = 1..K identical edits of a base image ("one unit" 
 1. Unit size: ||z_k - z_0|| in bank-NN units, against the decoder's error and stimulus spacing.
 2. Is a unit a global direction? Pairwise cosine of d_1 across base images; linearity of d_k vs k d_1;
    leave-one-base-out "vector arithmetic" z_0 + mean_d_k vs the true z_k.
-3. On-manifold vs k: precision / NN ratio / convex-hull residual of (a) the real edited images,
+3. On-manifold vs k: C2ST AUC vs bank / convex-hull residual (plotted; precision / NN ratio saved) of (a) the real edited images,
    (b) the arithmetic prediction z_0 + k * mean_d_1.
 4. Reachability under the noise model: simulate firing rates for each edited embedding with the fitted
    encoder + its residual noise, decode with the bank posterior (bank only, the 500 excluded) and with
@@ -20,6 +20,7 @@ python -m analysis.bank_geometry.q2_composition
 
 import glob
 import json
+import sys
 import os
 
 import matplotlib
@@ -106,15 +107,22 @@ def manifold_vs_k(C, bank, Y, scale, rad):
         mean_d1 = (Z[:, 1] - Z[:, 0]).mean(0)
         r = {"k": list(range(K1)), "real": {}, "arith": {}}
         for kind in ("real", "arith"):
-            for key in ("precision", "nn_ratio", "hull_units"):
+            for key in ("precision", "nn_ratio", "auc_gbt", "hull_units"):
                 r[kind][key] = []
             for kk in range(K1):
                 Q = Z[:, kk] if kind == "real" else Z[:, 0] + kk * mean_d1
                 r[kind]["precision"].append(G.precision(Q, bank, rad=rad))
                 r[kind]["nn_ratio"].append(G.nn_ratio(Q, bank, Y))
+                r[kind]["auc_gbt"].append(c2st_vs_bank(Q, bank))
                 r[kind]["hull_units"].append(float(np.median(G.hull_residual(Q, bank)) / scale))
         res[f] = r
     return res, hull_ref_real
+
+
+def c2st_vs_bank(Q, bank, n_rep=5):
+    """Gradient-boosted C2ST AUC of Q (100 edited images) vs equally many random bank points,
+    averaged over n_rep bank draws to tame the small-sample noise."""
+    return float(np.mean([G.c2st_auc(Q, bank, seed=s, kinds=("gbt",))["gbt"] for s in range(n_rep)]))
 
 
 def simulate_decoding(C, X, Y, bank, n_draws=10, seed=0):
@@ -183,55 +191,52 @@ def plots(U, MK, hull_ref, SIM, LRO, scale_info):
         kk = np.arange(1, U[f]["K"] + 1)
         ax[0].plot(kk, U[f]["size_nn_units"], "o-", c=cm(i % 10), label=f)
         ax[1].plot(kk, U[f]["cos_dk_d1"], "o-", c=cm(i % 10))
-        ax[2].plot(kk, U[f]["arith_rel_err"], "o-", c=cm(i % 10))
+        if "auc_gbt" in MK[f]["real"]:  # real edited images vs the bank (k = 0 is the unedited stimulus)
+            ax[2].plot(MK[f]["k"], MK[f]["real"]["auc_gbt"], "o-", c=cm(i % 10))
+    ax[2].axhline(0.5, c="k", ls=":", lw=0.8)
+    ax[2].set_ylabel("C2ST AUC vs bank")
+    ax[2].set_title("distinguishable from the bank? (0.5 = no)")
     ax[0].axhline(scale_info["err_in_nn"], c="k", ls="--", lw=0.8, label="bank-posterior error")
     ax[0].axhline(scale_info["stim_in_nn"], c="gray", ls=":", lw=0.8, label="nearest other stimulus")
     ax[0].set_ylabel("||z_k - z_0|| (bank NN units)")
     ax[1].set_ylabel("cos(d_k, d_1)")
-    ax[2].set_ylabel("||z_k - (z_0 + mean d_k)|| / ||d_k||")
-    ax[2].axhline(1, c="k", ls=":", lw=0.8)
     for a in ax:
         a.set_xlabel("k (units)")
     ax[0].legend(fontsize=7)
     ax[0].set_title("size of k units")
     ax[1].set_title("does the edit keep its direction?")
-    ax[2].set_title("vector arithmetic error (<1 helps)")
     fig.tight_layout()
     fig.savefig(f"{FIG}/q2_unit_size_linearity.png", dpi=130)
     plt.close(fig)
 
-    fig, ax = plt.subplots(1, 3, figsize=(15, 3.8))
+    fig, ax = plt.subplots(1, 2, figsize=(10, 3.8))
     for i, f in enumerate(fams):
         kk = MK[f]["k"]
         for kind, ls in (("real", "-"), ("arith", "--")):
-            for a, key in zip(ax, ("precision", "nn_ratio", "hull_units")):
+            for a, key in zip(ax, ("auc_gbt", "hull_units")):
                 a.plot(kk, MK[f][kind][key], ls, marker="o", ms=3, c=cm(i % 10), label=f if kind == "real" else None)
-    ax[2].axhline(hull_ref, c="k", ls=":", lw=0.8, label="500 real stimuli")
-    ax[1].axhline(1, c="k", ls=":", lw=0.8)
-    for a, t in zip(ax, ("precision vs bank", "NN distance / real stimuli", "convex-hull residual (NN units)")):
+    ax[0].axhline(0.5, c="k", ls=":", lw=0.8, label="indistinguishable")
+    ax[1].axhline(hull_ref, c="k", ls=":", lw=0.8, label="500 real stimuli")
+    for a, t in zip(ax, ("C2ST AUC vs bank (0.5 = indistinguishable)", "convex-hull residual (NN units)")):
         a.set_title(t + "\nsolid = real edited image, dashed = z_0 + k mean d_1", fontsize=9)
         a.set_xlabel("k (units)")
     ax[0].legend(fontsize=7)
-    ax[2].legend(fontsize=7)
+    ax[1].legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(f"{FIG}/q2_manifold_vs_k.png", dpi=130)
     plt.close(fig)
 
-    fig, ax = plt.subplots(1, 3, figsize=(15, 3.8))
+    fig, a = plt.subplots(1, 1, figsize=(7, 4))
     for i, f in enumerate(fams):
         kk = np.arange(1, U[f]["K"] + 1)
         for m, ls in (("bank_posterior", "-"), ("ridge", "--")):
-            ax[0].plot(kk, SIM[f][m]["frac_recovered_avg"], ls, marker="o", ms=3, c=cm(i % 10),
-                       label=f if m == "bank_posterior" else None)
-            ax[1].plot(kk, SIM[f][m]["cos_edit_avg"], ls, marker="o", ms=3, c=cm(i % 10))
-            ax[2].plot(np.arange(U[f]["K"] + 1), SIM[f][m]["chain_ident"], ls, marker="o", ms=3, c=cm(i % 10))
-    ax[0].axhline(1, c="k", ls=":", lw=0.8)
-    ax[0].set_title("fraction of the edit recovered\n(solid = bank posterior, dashed = ridge; noise-averaged)", fontsize=9)
-    ax[1].set_title("cos(decoded edit, true edit), noise-averaged", fontsize=9)
-    ax[2].set_title("identify k within the chain (single draw)", fontsize=9)
-    for a in ax:
-        a.set_xlabel("k (units)")
-    ax[0].legend(fontsize=7)
+            a.plot(kk, SIM[f][m]["cos_edit_avg"], ls, marker="o", ms=4, c=cm(i % 10),
+                   label=f if m == "bank_posterior" else None)
+    a.plot([], [], "k-", label="bank posterior")
+    a.plot([], [], "k--", label="ridge")
+    a.set_title("cos(decoded edit, true edit), noise-averaged", fontsize=10)
+    a.set_xlabel("k (units)")
+    a.legend(fontsize=7, ncol=2)
     fig.tight_layout()
     fig.savefig(f"{FIG}/q2_simulated_decoding.png", dpi=130)
     plt.close(fig)
@@ -251,7 +256,27 @@ def plots(U, MK, hull_ref, SIM, LRO, scale_info):
     plt.close(fig)
 
 
-if __name__ == "__main__":
+def replot():
+    """Redraw the figures from q2_results.json, adding the C2ST AUC to manifold_vs_k if it is missing."""
+    res = json.load(open(f"{OUT}/q2_results.json"))
+    MK = res["manifold_vs_k"]
+    if any("auc_gbt" not in MK[f]["real"] for f in MK):
+        _, bank = load_target(TARGET)
+        C = chains(*load_edits())
+        for f, ch in C.items():
+            Z = np.stack(list(ch.values()))
+            mean_d1 = (Z[:, 1] - Z[:, 0]).mean(0)
+            for kind in ("real", "arith"):
+                MK[f][kind]["auc_gbt"] = [c2st_vs_bank(Z[:, kk] if kind == "real" else Z[:, 0] + kk * mean_d1, bank)
+                                          for kk in range(Z.shape[1])]
+            print(f, {k: np.round(MK[f][k]["auc_gbt"], 2).tolist() for k in ("real", "arith")}, flush=True)
+        json.dump(res, open(f"{OUT}/q2_results.json", "w"), indent=1)
+    plots(res["units"], MK, res["hull_ref_real_units"], res["simulated_decoding"], res["leave_region_out"], res["scales"])
+
+
+if __name__ == "__main__" and "--replot" in sys.argv:
+    replot()
+elif __name__ == "__main__":
     X, *_ = load_neural()
     Y, bank = load_target(TARGET)
     scale = G.bank_scale(bank)

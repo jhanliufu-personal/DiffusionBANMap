@@ -1,7 +1,7 @@
 """Q1: is a weighted average of bank embeddings still on the image-embedding manifold?
 
-A. Where do decoder outputs sit relative to the bank? precision / density / nn-ratio / classifier
-   two-sample AUC for ridge, bank posterior (mean & MAP), GMM posterior, kNN snap, rescaled ridge and
+A. Where do decoder outputs sit relative to the bank? classifier two-sample AUC and norm ratio (plotted),
+   plus precision / density / nn-ratio (saved only) for ridge, bank posterior (mean & MAP), GMM posterior, kNN snap, rescaled ridge and
    the true targets, plus the bank-posterior's own weight diagnostics (ESS, support radius) per stimulus.
 B. Synthetic convex mixtures, decoder-free: average the k nearest bank points of held-out real anchors
    (and midpoints of pairs at increasing neighbour rank). Plot on-manifold metrics vs the mixture's
@@ -67,8 +67,9 @@ def part_a(target, X, Y, bank):
     P, D, hp, _ = cv_bank_posterior(X, Y, [bank], diag=True)
     inm = G.in_manifold(P, bank, rad=rad)
     nnr = G.nn_dist(P, bank) / np.median(G.nn_dist(Y, bank))
+    nrm = point_norm_ratio(P, Y, bank)
     np.savez(f"{OUT}/q1_{target}_posterior_diag.npz", ess=D["ess"], radius=D["radius"], wmax=D["wmax"],
-             in_manifold=inm, nn_ratio=nnr, pred=P)
+             in_manifold=inm, nn_ratio=nnr, norm_ratio=nrm, pred=P)
     rows["_posterior"] = {
         "kappa": [h[0] for h in hp],
         "ess_median": float(np.median(D["ess"])), "ess_iqr": np.percentile(D["ess"], [25, 75]).tolist(),
@@ -77,9 +78,16 @@ def part_a(target, X, Y, bank):
         "wmax_median": float(np.median(D["wmax"])),
         "spearman_radius_vs_nnratio": float(_spearman(D["radius"], nnr)),
         "spearman_ess_vs_nnratio": float(_spearman(D["ess"], nnr)),
+        "spearman_radius_vs_normratio": float(_spearman(D["radius"], nrm)),
     }
     print(f"[{target}] posterior diag", rows["_posterior"], flush=True)
-    return rows, D, nnr, inm, scale
+    return rows, D, nrm, scale
+
+
+def point_norm_ratio(P, Y, bank):
+    """Per-prediction shrinkage: ||p - mu|| / median ||y - mu|| (mu = bank mean), as in manifold_row."""
+    mu = bank.mean(0)
+    return np.linalg.norm(P - mu, axis=1) / np.median(np.linalg.norm(Y - mu, axis=1))
 
 
 def _spearman(a, b):
@@ -123,40 +131,38 @@ def part_b(target, bank, seed=0):
     return rows
 
 
-def plot(target, rows_b, D, nnr, inm, scale):
+# The two manifold metrics reported in figures. Precision and NN-distance ratio are still computed
+# (q1_results.json) but not plotted: averages fall into the dense interior, so both read "on-manifold"
+# for any mixture of nearby points and are redundant with / less sensitive than these two.
+METRICS = [("auc_gbt", "C2ST AUC vs real (0.5 = indistinguishable)"), ("norm_ratio", "norm ratio (1 = no shrinkage)")]
+
+
+def plot(target, rows_b, D, nrm, scale):
     kn = [r for r in rows_b if r["kind"] == "kNN"]
     pr = [r for r in rows_b if r["kind"] == "pair"]
     real = [r for r in rows_b if r["kind"] == "real"][0]
-    fig, ax = plt.subplots(1, 4, figsize=(17, 3.8))
-    for a, key, lab in zip(ax, ["precision", "nn_ratio", "auc_gbt", "norm_ratio"],
-                           ["precision (inside a real 5-NN ball)", "NN distance / real", "C2ST AUC (GBT) vs real",
-                            "norm ratio (shrinkage)"]):
-        a.plot([r["radius_units"] for r in kn], [r[key] for r in kn], "o-", label="mean of k nearest")
-        a.plot([r["radius_units"] for r in pr], [r[key] for r in pr], "s--", label="pair midpoint")
-        a.axhline(real[key], color="k", lw=0.8, ls=":", label="real points")
-        a.set_xscale("symlog", linthresh=0.5)
+    fig, ax = plt.subplots(1, 2, figsize=(10, 3.8))
+    for a, (key, lab) in zip(ax, METRICS):
+        a.plot([r["radius_units"] for r in kn], [r[key] for r in kn], "o-", c="#222222", label="mean of k nearest")
+        a.plot([r["radius_units"] for r in pr], [r[key] for r in pr], "s--", c="#222222", mfc="white", label="pair midpoint")
+        a.axhline(real[key], color="k", lw=0.8, ls=":")
+        a.plot([0], [real[key]], "*", c="#C0392B", ms=12, label="real points (radius 0)")
+        a.set_xlim(left=-0.1)
         a.set_xlabel("support radius (bank NN units)")
         a.set_title(lab, fontsize=10)
-        lo, hi = np.percentile(D["radius"] / scale, [25, 75])
-        a.axvspan(lo, hi, color="C3", alpha=0.15, label="bank posterior IQR")
     ax[0].legend(fontsize=7)
     fig.suptitle(f"Synthetic convex mixtures of bank embeddings ({target})")
     fig.tight_layout()
     fig.savefig(f"{FIG}/q1_mixture_curves_{target}.png", dpi=130)
     plt.close(fig)
 
-    fig, ax = plt.subplots(1, 3, figsize=(13, 3.6))
-    ax[0].hist(np.log10(D["ess"]), 40, color="C0")
+    fig, ax = plt.subplots(1, 2, figsize=(9, 3.6))
+    ax[0].hist(np.log10(D["ess"]), 40, color="#555555")
     ax[0].set_xlabel("log10 effective # candidates (ESS)")
     ax[0].set_title("posterior concentration")
-    ax[1].hist(D["radius"] / scale, 40, color="C1")
+    ax[1].hist(D["radius"] / scale, 40, color="#555555")
     ax[1].set_xlabel("support radius (bank NN units)")
     ax[1].set_title("posterior spread")
-    ax[2].scatter(D["radius"] / scale, nnr, s=6, c=np.where(inm, "C2", "C3"))
-    ax[2].axhline(1, color="k", lw=0.8, ls=":")
-    ax[2].set_xlabel("support radius (bank NN units)")
-    ax[2].set_ylabel("NN distance to bank / real median")
-    ax[2].set_title("green = inside a real 5-NN ball")
     fig.suptitle(f"Bank-posterior weights, 500 out-of-fold predictions ({target})")
     fig.tight_layout()
     fig.savefig(f"{FIG}/q1_posterior_diag_{target}.png", dpi=130)
@@ -165,19 +171,19 @@ def plot(target, rows_b, D, nnr, inm, scale):
 
 def plot_a(all_rows):
     targets = list(all_rows)
-    names = list(DECODERS)
-    fig, ax = plt.subplots(1, 3, figsize=(15, 4))
-    for a, key, lab in zip(ax, ["precision", "nn_ratio", "auc_gbt"],
-                           ["precision vs bank (true targets = reference)", "NN distance / true", "C2ST AUC vs true targets (0.5 = same)"]):
+    names = ["true targets", "ridge", "bank posterior (mean)"]  # decoders shown in the figure (all are in the JSON)
+    fig, ax = plt.subplots(1, 2, figsize=(11, 2.8))
+    for a, (key, lab) in zip(ax, [("auc_gbt", "C2ST AUC vs true targets (0.5 = same)"),
+                                  ("norm_ratio", "norm ratio vs true targets (1 = no shrinkage)")]):
         w = 0.38
         for i, t in enumerate(targets):
-            a.barh(np.arange(len(names)) + i * w, [all_rows[t]["A"][n][key] for n in names], w, label=t)
+            a.barh(np.arange(len(names)) + i * w, [all_rows[t]["A"][n][key] for n in names], w, label=t, color={"meanpatch": "#333333", "cls": "#BBBBBB"}.get(t))
         a.set_yticks(np.arange(len(names)) + w / 2)
         a.set_yticklabels(names if a is ax[0] else [])
         a.set_title(lab, fontsize=10)
         a.invert_yaxis()
+    ax[0].axvline(0.5, color="k", lw=0.8, ls=":")
     ax[1].axvline(1, color="k", lw=0.8, ls=":")
-    ax[2].axvline(0.5, color="k", lw=0.8, ls=":")
     ax[0].legend()
     fig.tight_layout()
     fig.savefig(f"{FIG}/q1_decoder_manifold.png", dpi=130)
@@ -185,15 +191,23 @@ def plot_a(all_rows):
 
 
 if __name__ == "__main__":
-    targets = sys.argv[1:] or ["meanpatch", "cls"]
-    X, *_ = load_neural()
+    replot = "--replot" in sys.argv  # redraw the figures from q1_results.json + posterior_diag npz, no recompute
+    targets = [a for a in sys.argv[1:] if not a.startswith("--")] or ["meanpatch", "cls"]
     res_path = f"{OUT}/q1_results.json"
     allr = json.load(open(res_path)) if os.path.exists(res_path) else {}
+    if replot:
+        for t in targets:
+            Y, bank = load_target(t)
+            D = dict(np.load(f"{OUT}/q1_{t}_posterior_diag.npz"))
+            plot(t, allr[t]["B"], D, point_norm_ratio(D["pred"], Y, bank), G.bank_scale(bank))
+        plot_a(allr)
+        sys.exit()
+    X, *_ = load_neural()
     for t in targets:
         Y, bank = load_target(t)
-        rows_a, D, nnr, inm, scale = part_a(t, X, Y, bank)
+        rows_a, D, nrm, scale = part_a(t, X, Y, bank)
         rows_b = part_b(t, bank)
-        plot(t, rows_b, D, nnr, inm, scale)
+        plot(t, rows_b, D, nrm, scale)
         allr[t] = {"A": rows_a, "B": rows_b}
         json.dump(allr, open(res_path, "w"), indent=1)
     if all(t in allr for t in ("meanpatch", "cls")):
